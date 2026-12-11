@@ -54,6 +54,17 @@ public class HostelComplaintApp {
         public String updatedAt;
     }
 
+    /** Safe view of a complaint for the public feed: no name or room number. */
+    public static class PublicComplaint {
+        public long id;
+        public String category;
+        public String priority;
+        public String description;
+        public String status;
+        public String createdAt;
+        public String updatedAt;
+    }
+
     static final List<String> CATEGORIES = List.of(
             "ELECTRICAL", "PLUMBING", "CLEANLINESS", "FOOD", "INTERNET", "SECURITY", "FURNITURE", "OTHER");
     static final List<String> PRIORITIES = List.of("LOW", "MEDIUM", "HIGH");
@@ -171,6 +182,28 @@ public class HostelComplaintApp {
             return notFound();
         }
         return ResponseEntity.ok(c);
+    }
+
+    /** Public feed of every complaint, newest first. Names and rooms are not included. */
+    @GetMapping("/api/complaints/feed")
+    public ResponseEntity<?> feed() {
+        List<PublicComplaint> result = STORE.values().stream()
+                .sorted(Comparator.comparingLong((Complaint c) -> c.id).reversed())
+                .map(HostelComplaintApp::toPublic)
+                .toList();
+        return ResponseEntity.ok(result);
+    }
+
+    static PublicComplaint toPublic(Complaint c) {
+        PublicComplaint p = new PublicComplaint();
+        p.id = c.id;
+        p.category = c.category;
+        p.priority = c.priority;
+        p.description = c.description;
+        p.status = c.status;
+        p.createdAt = c.createdAt;
+        p.updatedAt = c.updatedAt;
+        return p;
     }
 
     // ---------- Complaint API (warden, login required) ----------
@@ -298,9 +331,9 @@ public class HostelComplaintApp {
         return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("message", "Warden login required."));
     }
 
-    // ---------- Embedded frontend (HTML + CSS + JS) ----------
+    // ---------- Embedded frontend (split into two constants to stay under the JVM string limit) ----------
 
-    static final String PAGE = """
+    static final String PAGE_HTML = """
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -434,11 +467,12 @@ textarea.input{resize:vertical;min-height:112px}
 .row-actions{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:24px}
 .row{display:flex;gap:10px}
 .row .input{flex:1;min-width:0}
-.mini{width:100%;display:flex;justify-content:space-between;align-items:center;gap:10px;border:1px solid var(--line);background:var(--surface);border-radius:14px;padding:12px 14px;font:inherit;color:var(--ink);cursor:pointer;text-align:left;margin-bottom:8px;transition:border-color .15s,transform .15s}
-.mini:hover{border-color:var(--brand);transform:translateX(2px)}
 .steps{margin:0;padding:0;list-style:none;display:grid;gap:14px}
 .steps li{display:flex;gap:12px;color:var(--ink-2);font-size:.92rem;align-items:flex-start}
 .steps .n{width:30px;height:30px;border-radius:10px;background:var(--brand-50);color:var(--brand);display:grid;place-items:center;font-weight:800;flex:none;font-size:.85rem}
+.section-title{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:16px;flex-wrap:wrap}
+.count-pill{font-size:.8rem;background:var(--surface-2);border:1px solid var(--line);border-radius:999px;padding:2px 10px;color:var(--muted);font-weight:700}
+.you{display:inline-flex;align-items:center;background:var(--brand);color:#fff;font-size:.7rem;font-weight:700;padding:2px 8px;border-radius:999px;letter-spacing:.02em}
 
 /* Stepper */
 .stepper{position:relative;display:flex;justify-content:space-between;margin:20px 0 6px}
@@ -529,6 +563,8 @@ textarea.input{resize:vertical;min-height:112px}
 
 .list{display:grid;gap:10px}
 .item{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:16px;align-items:center;background:var(--surface);border:1px solid var(--line);border-left:4px solid var(--pc,var(--line));border-radius:16px;padding:15px 18px;cursor:pointer;transition:transform .15s,border-color .15s,box-shadow .15s}
+.item.noav{grid-template-columns:minmax(0,1fr) auto}
+.item.own{background:linear-gradient(90deg,var(--brand-50),var(--surface) 60%)}
 .item:hover,.item:focus-visible{transform:translateY(-1px);box-shadow:var(--shadow);border-color:color-mix(in srgb,var(--pc,var(--brand)) 50%,var(--line));outline:none}
 .p-HIGH{--pc:var(--open)}
 .p-MEDIUM{--pc:var(--brand)}
@@ -542,6 +578,7 @@ textarea.input{resize:vertical;min-height:112px}
 .item-right .flags{display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
 @media(max-width:640px){
   .item{grid-template-columns:auto minmax(0,1fr)}
+  .item.noav{grid-template-columns:minmax(0,1fr)}
   .item-right{grid-column:1/-1;flex-direction:row;align-items:center;justify-content:space-between}
   .item-right .flags{justify-content:flex-start}
 }
@@ -704,8 +741,14 @@ textarea.input{resize:vertical;min-height:112px}
         </section>
 
         <section class="card">
-          <div class="card-head"><div><h2>Your complaints</h2><p class="sub">Saved on this device.</p></div></div>
-          <div id="myList"></div>
+          <div class="section-title">
+            <div>
+              <h2 style="font-size:1.12rem">Complaint list</h2>
+              <p class="sub">Every complaint raised in the hostel. Refreshes automatically.</p>
+            </div>
+            <span class="count-pill" id="feedCount">0</span>
+          </div>
+          <div class="list" id="allList"></div>
         </section>
 
         <section class="card">
@@ -833,7 +876,9 @@ textarea.input{resize:vertical;min-height:112px}
 </aside>
 
 <div class="toasts" id="toasts" aria-live="polite"></div>
+""";
 
+    static final String PAGE_JS = """
 <script>
 const ICON = {
   zap: ['M13 2L3 14h9l-1 8 10-12h-9l1-8z'],
@@ -895,6 +940,7 @@ let lastLoaded = null;
 let refreshTimer = null;
 let draftTimer = null;
 let armTimer = null;
+let feedTimer = null;
 
 // ---------- Helpers ----------
 
@@ -1008,7 +1054,9 @@ function setMode(mode) {
   $('studentView').classList.toggle('hidden', mode !== 'student');
   $('wardenView').classList.toggle('hidden', mode !== 'warden');
   document.querySelectorAll('.mode').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
-  if (mode === 'student') renderMyComplaints();
+  if (mode === 'student') {
+    renderFeed();
+  }
   renderWardenState();
 }
 document.querySelectorAll('.mode').forEach(b => b.addEventListener('click', () => setMode(b.dataset.mode)));
@@ -1195,7 +1243,7 @@ $('complaintForm').addEventListener('submit', async e => {
     rememberId(c.id);
     resetForm();
     showSuccess(c);
-    renderMyComplaints();
+    renderFeed();
     toast('Complaint submitted', 'success');
   } catch (err) {
     showAlert($('formAlert'), err.message);
@@ -1273,28 +1321,52 @@ function openTrack(id) {
 $('trackBtn').addEventListener('click', () => track());
 $('trackId').addEventListener('keydown', e => { if (e.key === 'Enter') track(); });
 
-async function renderMyComplaints() {
-  const ids = myIds();
-  const box = $('myList');
-  if (!ids.length) {
-    box.innerHTML = '<p class="muted" style="margin:0;font-size:.92rem">Complaints you submit on this device will appear here.</p>';
-    return;
-  }
-  const results = await Promise.allSettled(ids.map(id => api(`/complaints/${id}`)));
-  box.innerHTML = results.map((r, i) => {
-    if (r.status !== 'fulfilled') {
-      return `<div class="mini" style="cursor:default"><span class="muted">#${ids[i]} (unavailable)</span></div>`;
-    }
-    const c = r.value;
-    return `<button class="mini" data-track="${c.id}">
-      <span><b>#${c.id}</b> &nbsp;${catChip(c.category)}<br><span class="meta-sm" data-ago="${esc(c.createdAt)}">${ago(c.createdAt)}</span></span>
-      ${statusBadge(c.status)}
-    </button>`;
-  }).join('');
+// ---------- Student: complaint list ----------
+
+function feedItemHtml(c, mine) {
+  const own = mine.has(c.id);
+  return `
+    <article class="item noav p-${c.priority} ${own ? 'own' : ''}" data-open="${c.id}" tabindex="0" role="button"
+             aria-label="View complaint ${c.id}">
+      <div class="item-main">
+        <div class="item-title">#${c.id} ${own ? '<span class="you">Yours</span>' : ''}</div>
+        <div class="item-meta">${catChip(c.category)} ${prioBadge(c.priority)}</div>
+        <div class="item-desc">${esc(c.description)}</div>
+      </div>
+      <div class="item-right">
+        <div class="flags">${statusBadge(c.status)}</div>
+        <span class="meta-sm" data-ago="${esc(c.createdAt)}">${ago(c.createdAt)}</span>
+      </div>
+    </article>`;
 }
-$('myList').addEventListener('click', e => {
-  const btn = e.target.closest('button[data-track]');
-  if (btn) openTrack(btn.dataset.track);
+
+async function renderFeed() {
+  const list = $('allList');
+  try {
+    const items = await api('/complaints/feed');
+    const mine = new Set(myIds());
+    $('feedCount').textContent = items.length;
+    list.innerHTML = items.length
+      ? items.map(c => feedItemHtml(c, mine)).join('')
+      : `<div class="empty"><div class="empty-art">${icon('inbox', 28)}</div>
+           <strong>No complaints yet</strong><p>Complaints raised in the hostel will appear here.</p></div>`;
+  } catch (err) {
+    if (!list.children.length) {
+      list.innerHTML = `<p class="muted" style="margin:0">${esc(err.message)}</p>`;
+    }
+  }
+}
+
+$('allList').addEventListener('click', e => {
+  const item = e.target.closest('[data-open]');
+  if (item) openTrack(item.dataset.open);
+});
+$('allList').addEventListener('keydown', e => {
+  const item = e.target.closest('[data-open]');
+  if (item && (e.key === 'Enter' || e.key === ' ')) {
+    e.preventDefault();
+    openTrack(item.dataset.open);
+  }
 });
 
 // ---------- Warden: data ----------
@@ -1326,6 +1398,13 @@ function refreshAgo() {
   });
 }
 setInterval(refreshAgo, 15000);
+
+// Keeps the student complaint list current
+feedTimer = setInterval(() => {
+  if (!$('studentView').classList.contains('hidden')) {
+    renderFeed();
+  }
+}, 20000);
 
 // ---------- Warden: rendering ----------
 
@@ -1544,11 +1623,13 @@ document.addEventListener('keydown', e => {
 // ---------- Init ----------
 
 loadDraft();
-renderMyComplaints();
+renderFeed();
 renderWardenState();
 setInterval(() => { if (token && lastLoaded) updateLive(); }, 15000);
 </script>
 </body>
 </html>
 """;
+
+    static final String PAGE = String.join("", PAGE_HTML, PAGE_JS);
 }
