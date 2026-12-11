@@ -16,7 +16,8 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.time.LocalDateTime;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
@@ -280,8 +281,9 @@ public class HostelComplaintApp {
         return s == null || s.isBlank();
     }
 
+    /** UTC timestamp with a Z suffix and millisecond precision, e.g. 2026-12-11T08:30:22.123Z */
     static String now() {
-        return LocalDateTime.now().toString();
+        return Instant.now().truncatedTo(ChronoUnit.MILLIS).toString();
     }
 
     static ResponseEntity<Map<String, String>> badRequest(String message) {
@@ -905,14 +907,17 @@ function fmt(v) {
   return v ? new Date(v).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '-';
 }
 function agoText(ms) {
-  const s = (Date.now() - ms) / 1000;
+  if (Number.isNaN(ms)) return '-';
+  const s = Math.max(0, (Date.now() - ms) / 1000);
   if (s < 60) return 'just now';
   if (s < 3600) return Math.floor(s / 60) + ' min ago';
   if (s < 86400) return Math.floor(s / 3600) + ' h ago';
   const d = Math.floor(s / 86400);
   return d + (d === 1 ? ' day ago' : ' days ago');
 }
-function ago(v) { return v ? agoText(new Date(v).getTime()) : '-'; }
+function ago(v) {
+  return v ? agoText(new Date(v).getTime()) : '-';
+}
 function isOverdue(c) {
   return c.status !== 'RESOLVED' && (Date.now() - new Date(c.createdAt).getTime()) / 3600000 > SLA_HOURS[c.priority];
 }
@@ -1229,7 +1234,7 @@ function renderTrack(c) {
         <dt>Room</dt><dd>${esc(c.roomNumber)}</dd>
         <dt>Description</dt><dd>${esc(c.description)}</dd>
         <dt>Submitted</dt><dd>${fmt(c.createdAt)}</dd>
-        <dt>Last update</dt><dd>${fmt(c.updatedAt)} (${ago(c.updatedAt)})</dd>
+        <dt>Last update</dt><dd>${fmt(c.updatedAt)} (<span data-ago="${esc(c.updatedAt)}">${ago(c.updatedAt)}</span>)</dd>
       </dl>
     </div>
     <div class="remarks">
@@ -1282,7 +1287,7 @@ async function renderMyComplaints() {
     }
     const c = r.value;
     return `<button class="mini" data-track="${c.id}">
-      <span><b>#${c.id}</b> &nbsp;${catChip(c.category)}<br><span class="meta-sm">${ago(c.createdAt)}</span></span>
+      <span><b>#${c.id}</b> &nbsp;${catChip(c.category)}<br><span class="meta-sm" data-ago="${esc(c.createdAt)}">${ago(c.createdAt)}</span></span>
       ${statusBadge(c.status)}
     </button>`;
   }).join('');
@@ -1313,6 +1318,14 @@ async function loadComplaints(silent = false) {
 function updateLive() {
   if (lastLoaded) $('live').textContent = 'Live | updated ' + agoText(lastLoaded);
 }
+
+// Keeps every "x min ago" label current without reloading the page
+function refreshAgo() {
+  document.querySelectorAll('[data-ago]').forEach(el => {
+    el.textContent = ago(el.dataset.ago);
+  });
+}
+setInterval(refreshAgo, 15000);
 
 // ---------- Warden: rendering ----------
 
@@ -1371,7 +1384,7 @@ function itemHtml(c) {
       </div>
       <div class="item-right">
         <div class="flags">${flags}</div>
-        <span class="meta-sm">${ago(c.createdAt)}</span>
+        <span class="meta-sm" data-ago="${esc(c.createdAt)}">${ago(c.createdAt)}</span>
       </div>
     </article>`;
 }
